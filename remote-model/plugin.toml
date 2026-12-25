@@ -1,14 +1,25 @@
 name = "remote-model"
 title = "Model on another PC"
 about = "Volta works here, the model runs on a stronger PC of yours"
-rights = "Your messages, and the files Volta reads, go to that PC. Nothing goes anywhere else."
-version = "1.0.0"
+rights = "Your messages, and the files Volta reads, go to that PC. With a code, the open program dumbpipe is loaded from GitHub. It connects both PCs directly, or over a server of its makers, who cannot read the content."
+version = "1.1.0"
 api = 1
+share = "Share a model of this PC"
+more = "Connect over SSH instead"
+
+[[field]]
+key = "code"
+label = "Code"
+hint = "From the other PC, under Share"
+optional = true
+secret = true
 
 [[field]]
 key = "address"
 label = "Address"
 hint = "you@your-pc"
+optional = true
+more = true
 
 [[field]]
 key = "key"
@@ -16,9 +27,11 @@ label = "Key"
 hint = "Only for a server you started yourself with bench serve"
 optional = true
 secret = true
+more = true
 
 [[field]]
 key = "command"
 label = "Hokusai there"
 hint = "hokusai (only if it is installed in another place)"
 optional = true
+more = true

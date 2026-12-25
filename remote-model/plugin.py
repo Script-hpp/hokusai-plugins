@@ -1,6 +1,10 @@
 """A model that runs on another PC with Hokusai.
 
-The usual way is SSH, with nothing to do on the other PC: one `ssh` starts `hokusai serve --attached` there and opens a
+The easy way is a code. The strong PC shares a model, this one gets the code: the name of an encrypted dumbpipe connection
+and the key of the server. dumbpipe connects both PCs directly, or over a relay when a network allows only web pages. Only
+the port of the model goes through it.
+
+With SSH there is nothing to do on the other PC: one `ssh` starts `hokusai serve --attached` there and opens a
 port here that ends there. When it ends, for whatever reason, the model leaves the memory of the other PC. Nothing is
 open to the network, and the key of the server is made new each time.
 
@@ -9,17 +13,24 @@ With a key, or a web address, it uses a server that the user started there with 
 
 from __future__ import annotations
 
+import hashlib
+import io
 import ipaddress
 import json
+import os
+import platform
 import queue
 import random
 import re
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
+import zipfile
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -28,7 +39,7 @@ import httpx
 from atelier import offline
 from atelier.detect.gguf import thinks
 from atelier.hub import tr
-from atelier.plugins import PluginError
+from atelier.plugins import PluginError, helper
 
 PORT = 11500  # of bench serve
 WAIT = 20.0  # seconds for the tunnel
@@ -41,7 +52,19 @@ LOAD = 300.0  # seconds a model may take to load
 NOTHING = ("not found", "not recognized", "nicht gefunden", "falsch geschrieben", "No such file")
 
 
+PIPE = "https://github.com/n0-computer/dumbpipe/releases/download/v0.40.4/dumbpipe-v0.40.4-"
+BUILDS = {"linux-x86_64.tar.gz": "579cca9f0a52fe5ffff4e5872afa70c5d7c35f9400e271d5fdfc2f2eb0799d46",
+          "linux-aarch64.tar.gz": "71da64f13fec9f429626ea42df36d91fbed3b3b8e8dedd4038f41661d0eed9d7",
+          "darwin-aarch64.tar.gz": "5d445cc123d9d615ae12f0e2a8e98d256cbc0692ff43b44d7418df6abccb6a77",
+          "darwin-x86_64.tar.gz": "4152777ec2a53aa625db23eaeb0315d01f8c06074c7564f0970f079a5ca60c99",
+          "windows-x86_64.zip": "aee3d236629c7d6858a41880b82e840a374ad69080adc004ef94834114f5a10a"}
+CODE = re.compile(r"(endpoint[a-z0-9]{40,400})\.([\w-]{20,64})")
+SLOW = 40.0  # seconds for the first answer through a relay
+
+
 class Link:
+    code = ""  # for the other PC, when this one shares a model
+
     def __init__(self, base_url: str, key: str, tunnel: subprocess.Popen | None = None):
         self.base_url, self.key, self.tunnel = base_url, key, tunnel
 
@@ -64,6 +87,78 @@ class Link:
         except subprocess.TimeoutExpired:
             self.tunnel.kill()
             self.tunnel.wait(5)
+
+
+def dumbpipe() -> str:
+    """The program that connects both PCs. Loaded once, into the folder of this plugin."""
+    if offline.report()["active"]:  # the guard does not see what another program does
+        raise PluginError(tr("Im Offline-Modus gibt es keine Verbindung zu anderen PCs.", "Offline mode allows no connection to other PCs."))
+    name = "dumbpipe.exe" if sys.platform == "win32" else "dumbpipe"
+    file = Path(__file__).parent / name
+    if file.is_file():
+        return str(file)
+    os_name = {"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux")
+    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower(), platform.machine().lower())
+    build = next((b for b in BUILDS if b.startswith(f"{os_name}-{arch}.")), None)
+    if not build:
+        raise PluginError(tr("Für diesen PC gibt es dumbpipe nicht. Nimm SSH.", "There is no dumbpipe for this PC. Use SSH."))
+    try:
+        r = httpx.get(PIPE + build, follow_redirects=True, timeout=60)
+        r.raise_for_status()
+    except httpx.HTTPError:
+        raise PluginError(tr("dumbpipe lässt sich gerade nicht von GitHub laden.", "dumbpipe cannot be loaded from GitHub right now.")) from None
+    if hashlib.sha256(r.content).hexdigest() != BUILDS[build]:
+        raise PluginError(tr("Die Prüfsumme von dumbpipe stimmt nicht.", "The checksum of dumbpipe is wrong."))
+    if build.endswith(".zip"):
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            data = z.read(next(n for n in z.namelist() if n.rsplit("/", 1)[-1] == name))
+    else:
+        with tarfile.open(fileobj=io.BytesIO(r.content)) as t:
+            data = t.extractfile(next(m for m in t if m.isfile() and m.name.rsplit("/", 1)[-1] == name)).read()
+    new = file.with_suffix(".new")
+    new.write_bytes(data)
+    new.chmod(0o755)
+    os.replace(new, file)
+    return str(file)
+
+
+def quiet(command: list[str], **more: str) -> subprocess.Popen:
+    """dumbpipe says its secret key on stderr, so nobody reads that."""
+    return helper(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, **more})
+
+
+def share(port: int, key: str, seed: str) -> Link:
+    """Open the port of a model for whoever has the code. The seed decides the first half of the code, the key is the second."""
+    pipe = dumbpipe()
+    r = subprocess.run([pipe, "generate-ticket"], env={**os.environ, "IROH_SECRET": seed}, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=30,
+                       **({"creationflags": 0x0800_0000} if sys.platform == "win32" else {}))
+    ticket = re.search(r"endpoint[a-z0-9]{40,}", r.stdout + r.stderr)
+    if not ticket:
+        raise PluginError(tr("dumbpipe gab keinen Code aus.", "dumbpipe gave no code."))
+    link = Link(f"http://127.0.0.1:{port}", key, quiet([pipe, "listen-tcp", "--host", f"127.0.0.1:{port}"], IROH_SECRET=seed))
+    link.code = f"{ticket[0]}.{key}"
+    time.sleep(1)
+    if not link.alive():
+        raise PluginError(tr("dumbpipe hat sich gleich beendet.", "dumbpipe ended at once."))
+    return link
+
+
+def paired(code: str, began: Callable[[Link], None] = lambda link: None) -> Link:
+    """The way to the PC that gave out this code."""
+    if not (m := CODE.fullmatch("".join(code.split()))):
+        raise PluginError(tr("Das ist kein vollständiger Code. Kopiere ihn auf dem anderen PC noch einmal.", "This is not a complete code. Copy it again on the other PC."))
+    here = free_port()
+    link = Link(f"http://127.0.0.1:{here}", m[2], quiet([dumbpipe(), "connect-tcp", "--addr", f"127.0.0.1:{here}", m[1]]))
+    began(link)
+    end = time.monotonic() + WAIT
+    while link.alive() and time.monotonic() < end:
+        with socket.socket() as s:
+            s.settimeout(0.5)
+            if s.connect_ex(("127.0.0.1", here)) == 0:
+                return link
+        time.sleep(0.1)
+    link.stop()
+    raise PluginError(tr("Von hier kommt keine Verbindung zustande.", "No connection is possible from here."))
 
 
 def web(address: str) -> str:
@@ -212,7 +307,7 @@ def launch(settings: dict[str, str], model: str, began: Callable[[Link], None]) 
 
 
 def connect(settings: dict[str, str], model: str, began: Callable[[Link], None] = lambda link: None) -> tuple[Link, list[dict[str, Any]]]:
-    if "://" not in settings["address"] and not settings.get("key"):
+    if not settings.get("code") and "://" not in settings["address"] and not settings.get("key"):
         link = launch(settings, model, began)
         try:
             now = offered(link)[0]  # what it really got, for example less context
@@ -220,23 +315,25 @@ def connect(settings: dict[str, str], model: str, began: Callable[[Link], None] 
             link.stop()
             raise
         return link, [{**now, "id": model}]
-    link = running(settings)
+    link = running(settings, began)
     try:
-        return link, offered(link)
+        return link, offered(link, bool(settings.get("code")))
     except BaseException:
         link.stop()
         raise
 
 
-def running(settings: dict[str, str]) -> Link:
+def running(settings: dict[str, str], began: Callable[[Link], None] = lambda link: None) -> Link:
+    if settings.get("code"):
+        return paired(settings["code"], began)
     if not settings.get("key"):
         raise PluginError(tr("Für eine Webadresse braucht es den Schlüssel.", "A web address needs the key."))
     return Link(web(settings["address"]), settings["key"]) if "://" in settings["address"] else tunnel(settings["address"], settings["key"])
 
 
-def offered(link: Link) -> list[dict[str, Any]]:
+def offered(link: Link, coded: bool = False) -> list[dict[str, Any]]:
     try:
-        with httpx.Client(headers={"Authorization": f"Bearer {link.key}"}, timeout=10, trust_env=False) as http:
+        with httpx.Client(headers={"Authorization": f"Bearer {link.key}"}, timeout=SLOW if coded else 10, trust_env=False) as http:
             r = http.get(f"{link.base_url}/v1/models")
             if r.status_code in (401, 403):
                 raise PluginError(tr("Der Schlüssel stimmt nicht.", "The key is wrong."))
@@ -247,6 +344,8 @@ def offered(link: Link) -> list[dict[str, Any]]:
             p = props.json()
             ctx = int(p["default_generation_settings"]["n_ctx"])
     except httpx.TransportError:
+        if coded:
+            raise PluginError(tr("Der andere PC antwortet nicht. Teilt er sein Modell gerade?", "The other PC does not answer. Is it sharing its model now?")) from None
         raise PluginError(tr("Dort antwortet kein Modell. Starte es dort mit: bench serve", "No model answers there. Start it on that PC with: bench serve")) from None
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         raise PluginError(tr("Dort läuft etwas anderes als bench serve.", "Something other than bench serve runs there.")) from None
@@ -254,10 +353,12 @@ def offered(link: Link) -> list[dict[str, Any]]:
 
 
 def check(settings: dict[str, str]) -> list[dict[str, Any]]:
-    if "://" not in settings["address"] and not settings.get("key"):
+    if not settings.get("code") and not settings.get("address"):
+        raise PluginError(tr("Gib den Code oder eine Adresse ein.", "Enter the code or an address."))
+    if not settings.get("code") and "://" not in settings["address"] and not settings.get("key"):
         return ask(settings)
     link = running(settings)
     try:
-        return offered(link)
+        return offered(link, bool(settings.get("code")))
     finally:
         link.stop()

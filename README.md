@@ -2,7 +2,7 @@
 
 Extras for [Hokusai Bench](https://github.com/Script-hpp/hokusai-bench) that only some people need. Hokusai ships none of them. You add one yourself, and you can remove it again at any time.
 
-Plugins need a version of Hokusai that has "Add plugin" in Volta under "Tools". It is not released yet.
+Plugins need a version of Hokusai with a "Plugins" page in the sidebar. It is not released yet.
 
 | Plugin | What it does |
 |---|---|
@@ -10,7 +10,7 @@ Plugins need a version of Hokusai that has "Add plugin" in Volta under "Tools". 
 
 ## Use one
 
-In Volta open "Tools", then "Plugins", then "Add plugin". Or in a terminal:
+Open "Plugins" in the sidebar. Or in a terminal:
 
 ```bash
 bench plugins find
@@ -21,9 +21,13 @@ bench plugins remove remote-model
 
 ## `remote-model`
 
-The other PC needs Hokusai and an SSH server. SSH has to work without a password, and your laptop must know the PC already. Enter `you@your-pc` as the address. Any way that SSH works is fine: your home network, a VPN, or your own server in between. No particular VPN is needed.
+**With a code.** Add the plugin on both PCs. On the strong one choose a model and click "Share" (`bench plugins share remote-model`). Enter the code on the other one. No account, no VPN, no SSH.
 
-Your files and commands stay on the laptop. Your messages and the files that Volta reads go to the other PC through the SSH connection. When the connection ends, the model there is unloaded.
+The connection is made by [dumbpipe](https://github.com/n0-computer/dumbpipe), an open program that the plugin loads from GitHub and checks against a fixed checksum. It is encrypted from end to end. It goes directly from PC to PC, or over a relay server of its makers when a network blocks that. Whoever has the code can use the model, and nothing else on that PC. "New code" makes the old one useless.
+
+**Over SSH.** SSH has to work without a password, and your laptop must know the PC already. Enter `you@your-pc`. The model starts there with your next order, and leaves the memory when the connection ends.
+
+In both cases your files and commands stay on the laptop. Your messages and the files that Volta reads go to the other PC, which needs Hokusai too.
 
 ## Safety
 

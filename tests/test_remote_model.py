@@ -39,7 +39,7 @@ def remote(added):
 def other(tmp_path, monkeypatch):
     """The other PC: a server like llama-server, with a key."""
     monkeypatch.setattr(plugins, "data_dir", lambda: tmp_path)
-    state = {"id": "big", "asked": []}
+    state = {"id": "big", "asked": [], "key": "s3cret"}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -53,7 +53,7 @@ def other(tmp_path, monkeypatch):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.headers.get("Authorization") != "Bearer s3cret":
+            if self.headers.get("Authorization") != "Bearer " + state["key"]:
                 return self.answer(b"{}", 401)
             self.answer(json.dumps({"data": [{"id": state["id"]}]} if self.path == "/v1/models" else
                                    {"default_generation_settings": {"n_ctx": 65536}, "chat_template": "{% if enable_thinking %}"}).encode())
@@ -235,3 +235,70 @@ def test_a_long_start_can_be_stopped(pc):
     threading.Timer(0.5, v.stop.set).start()
     t = time.monotonic()
     assert v.ready(NAME) is False and time.monotonic() - t < 10 and v.link is None
+
+
+# In place of dumbpipe: the "connection" is a file with the port of the server that is shared.
+FAKE = """
+import os, pathlib, socket, sys, threading, time
+a, box = sys.argv[1:], pathlib.Path(__file__).with_name("net")
+box.mkdir(exist_ok=True)
+seed = os.environ.get("IROH_SECRET", ""); ticket = "endpoint" + (seed or "x").rjust(64, "0")
+if a[0] == "generate-ticket": print("using secret key", seed); print(ticket); sys.exit()
+if a[0] == "listen-tcp": (box / ticket).write_text(a[2].split(":")[1]); time.sleep(60)
+s = socket.create_server(("127.0.0.1", int(a[2].split(":")[1])))
+def pump(x, y):
+    try:
+        while d := x.recv(65536): y.sendall(d)
+        y.shutdown(1)
+    except OSError: pass
+while True:
+    c = s.accept()[0]
+    if not (box / a[3]).exists(): c.close(); continue
+    o = socket.create_connection(("127.0.0.1", int((box / a[3]).read_text())))
+    for p in ((c, o), (o, c)): threading.Thread(target=pump, args=p, daemon=True).start()
+"""
+
+
+@pytest.fixture
+def pipe(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("a script stands in for dumbpipe")
+    f = tmp_path / "plugins" / "remote-model" / "dumbpipe"
+    f.write_text(f"#!{sys.executable}\n" + textwrap.dedent(FAKE))
+    f.chmod(0o755)
+
+
+def test_a_code_connects_two_pcs(other, pipe, remote):
+    keys = plugins.share_keys("remote-model")
+    shared = plugins.share("remote-model", int(other["address"].rsplit(":", 1)[1]), {**keys, "key": "s3cret-s3cret-s3cret-s3cret"})
+    try:
+        assert shared.code.startswith("endpoint") and shared.code.endswith(".s3cret-s3cret-s3cret-s3cret")
+        with pytest.raises(plugins.PluginError, match="Schlüssel"):  # the server of the test has another key
+            plugins.switch_on("remote-model", {"code": shared.code})
+        other["key"] = "s3cret-s3cret-s3cret-s3cret"
+        assert [m["id"] for m in plugins.switch_on("remote-model", {"code": f" {shared.code[:50]}\n{shared.code[50:]} "})] == ["big"]  # broken over two lines in a mail
+        link, now = plugins.connect(plugins.models()[0])
+        assert now["ctx"] == 65536 and link.alive()
+        link.stop()
+        assert shared.code not in json.dumps(plugins.shown())
+        assert plugins.share_keys("remote-model") == keys and plugins.share_keys("remote-model", fresh=True) != keys
+    finally:
+        shared.stop()
+
+
+@pytest.mark.parametrize("bad", ["", "endpointabc", "--help.aaaaaaaaaaaaaaaaaaaaaaaa", "endpoint" + "a" * 60])
+def test_a_wrong_code_is_refused(pipe, bad):
+    with pytest.raises(plugins.PluginError):
+        plugins.switch_on("remote-model", {"code": bad})
+
+
+def test_nobody_shares(pipe):
+    with pytest.raises(plugins.PluginError, match="Teilt er"):
+        plugins.switch_on("remote-model", {"code": "endpoint" + "a" * 64 + "." + "k" * 32})
+
+
+def test_changed_dumbpipe_is_refused(remote, monkeypatch, tmp_path):
+    monkeypatch.setattr(remote.httpx, "get", lambda *a, **k: remote.httpx.Response(200, content=b"other", request=remote.httpx.Request("GET", "http://x")))
+    with pytest.raises(plugins.PluginError, match="Prüfsumme"):
+        remote.dumbpipe()
+    assert not list((tmp_path / "plugins" / "remote-model").glob("dumbpipe*"))
