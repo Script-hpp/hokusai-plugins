@@ -242,8 +242,8 @@ def missing(text: str) -> str:
     return why(text)
 
 
-def ask(settings: dict[str, str]) -> list[dict[str, Any]]:
-    """The models on the other PC, without loading one."""
+def ask(settings: dict[str, str]) -> dict[str, Any]:
+    """The models on the other PC, without loading one, and what kind of PC it is."""
     p = start([*ssh(settings["address"]), there(settings, "--list")], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         out, err = p.communicate(timeout=60)
@@ -254,7 +254,7 @@ def ask(settings: dict[str, str]) -> list[dict[str, Any]]:
     for line in out.decode("utf-8", "replace").splitlines():
         try:
             if (e := json.loads(line)).get("event") == "models":
-                return [m for m in e["models"] if MODEL.fullmatch(m["id"])]
+                return {**e, "models": [m for m in e["models"] if MODEL.fullmatch(m["id"])]}
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
     raise PluginError(missing(err.decode("utf-8", "replace")))
@@ -356,9 +356,33 @@ def check(settings: dict[str, str]) -> list[dict[str, Any]]:
     if not settings.get("code") and not settings.get("address"):
         raise PluginError(tr("Gib den Code oder eine Adresse ein.", "Enter the code or an address."))
     if not settings.get("code") and "://" not in settings["address"] and not settings.get("key"):
-        return ask(settings)
+        return ask(settings)["models"]
     link = running(settings)
     try:
         return offered(link, bool(settings.get("code")))
+    finally:
+        link.stop()
+
+
+def look(settings: dict[str, str]) -> dict[str, Any]:
+    """How the other PC is doing now, for the display."""
+    if not settings.get("code") and "://" not in settings["address"] and not settings.get("key"):
+        t = time.monotonic()
+        e = ask(settings)
+        return {"pc": [str(x)[:60] for x in e.get("pc") or []][:4], "ms": round((time.monotonic() - t) * 1000), "busy": None, "models": [{"id": m["id"], "ctx": m.get("ctx"), "gb": None} for m in e["models"]]}
+    link = running(settings)
+    try:
+        with httpx.Client(headers={"Authorization": f"Bearer {link.key}"}, timeout=SLOW, trust_env=False) as http:
+            r = http.get(f"{link.base_url}/v1/models")
+            r.raise_for_status()
+            data = r.json()["data"]  # llama.cpp sorts the tags by name, the graphics card belongs first
+            t = time.monotonic()  # the way is open now, this is what each request costs
+            slots = http.get(f"{link.base_url}/slots")
+            ms = round((time.monotonic() - t) * 1000)
+            busy = any(s.get("is_processing") for s in slots.json()) if slots.status_code == 200 else None
+        return {"pc": sorted((str(x)[:60] for x in data[0].get("tags") or []), key=lambda x: x.endswith(" RAM"))[:4], "ms": ms, "busy": busy,
+                "models": [{"id": m["id"], "ctx": (m.get("meta") or {}).get("n_ctx"), "gb": round((m.get("meta") or {}).get("size", 0) / 2**30, 1) or None} for m in data]}
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        raise PluginError(tr("Der andere PC antwortet nicht. Teilt er sein Modell gerade?", "The other PC does not answer. Is it sharing its model now?")) from None
     finally:
         link.stop()

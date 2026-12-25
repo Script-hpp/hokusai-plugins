@@ -5,12 +5,12 @@
       "title": "Model on another PC",
       "about": "Volta works here, the model runs on a stronger PC of yours",
       "rights": "Your messages, and the files Volta reads, go to that PC. With a code, the open program dumbpipe is loaded from GitHub. It connects both PCs directly, or over a server of its makers, who cannot read the content.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "api": 1,
-      "tag": "remote-model-1.1.0",
+      "tag": "remote-model-1.2.0",
       "sha256": {
-        "plugin.toml": "18df0daacfd3239ab386249334b01e6fe254661f9eed815c6a9221fb7555aeda",
-        "plugin.py": "55fdc811c029570b5d187e65f33a28fac81eef41b2d18832dc85bc4073c68931"
+        "plugin.toml": "d4c2a2d95fd1150f50ccc0f1e706f6af7a82dd05a59730c61208d46484265d7b",
+        "plugin.py": "2ad2b35b59fbf1482bdd7c77d750f58c4097884352e81e202bfea50ac24fe065"
       }
     }
   ]

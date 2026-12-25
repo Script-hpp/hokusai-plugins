@@ -55,7 +55,7 @@ def other(tmp_path, monkeypatch):
         def do_GET(self):
             if self.headers.get("Authorization") != "Bearer " + state["key"]:
                 return self.answer(b"{}", 401)
-            self.answer(json.dumps({"data": [{"id": state["id"]}]} if self.path == "/v1/models" else
+            self.answer(json.dumps({"data": [{"id": state["id"], "tags": ["16 GB RAM", "GTX 1660 SUPER"], "meta": {"n_ctx": 65536, "size": 13 * 2**30}}]} if self.path == "/v1/models" else [{"is_processing": True}] if self.path == "/slots" else
                                    {"default_generation_settings": {"n_ctx": 65536}, "chat_template": "{% if enable_thinking %}"}).encode())
 
         def do_POST(self):
@@ -172,7 +172,7 @@ import json, sys, threading, time, pathlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 a = sys.argv[1:]
 if a == ["serve", "--list"]:
-    print("some banner"); print(json.dumps({"event": "models", "models": [{"id": "big", "ctx": 8192, "thinks": "no", "fits": True, "need_mb": 9}, {"id": "bad;name", "ctx": 1, "thinks": "no"}]})); sys.exit()
+    print("some banner"); print(json.dumps({"event": "models", "pc": ["RTX 9"], "models": [{"id": "big", "ctx": 8192, "thinks": "no", "fits": True, "need_mb": 9}, {"id": "bad;name", "ctx": 1, "thinks": "no"}]})); sys.exit()
 mode = pathlib.Path(__file__).with_name("mode").read_text()
 if mode == "slow": sys.stdin.read(); sys.exit()
 if mode == "full": print(json.dumps({"event": "error", "message": "too big"}), flush=True); sys.exit(1)
@@ -302,3 +302,21 @@ def test_changed_dumbpipe_is_refused(remote, monkeypatch, tmp_path):
     with pytest.raises(plugins.PluginError, match="Prüfsumme"):
         remote.dumbpipe()
     assert not list((tmp_path / "plugins" / "remote-model").glob("dumbpipe*"))
+
+
+def test_how_the_other_pc_is_doing(other, tmp_path):
+    plugins.switch_on("remote-model", {"address": other["address"], "key": "s3cret"})
+    now = plugins.look("remote-model")
+    assert now["pc"] == ["GTX 1660 SUPER", "16 GB RAM"] and now["busy"] is True and now["ms"] >= 0
+    assert now["models"] == [{"id": "big", "ctx": 65536, "gb": 13.0}]
+    other["key"] = "changed"
+    with pytest.raises(plugins.PluginError, match="antwortet nicht"):
+        plugins.look("remote-model")
+    plugins.switch_off("remote-model")
+    assert plugins.look("remote-model") is None
+
+
+def test_how_a_pc_over_ssh_is_doing(pc):
+    plugins.switch_on("remote-model", {"address": "me@pc"})
+    now = plugins.look("remote-model")
+    assert now["pc"] == ["RTX 9"] and [m["id"] for m in now["models"]] == ["big"]
