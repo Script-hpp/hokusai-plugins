@@ -1,0 +1,24 @@
+name = "remote-model"
+title = "Model on another PC"
+about = "Volta works here, the model runs on a stronger PC of yours"
+rights = "Your messages, and the files Volta reads, go to that PC. Nothing goes anywhere else."
+version = "1.0.0"
+api = 1
+
+[[field]]
+key = "address"
+label = "Address"
+hint = "you@your-pc"
+
+[[field]]
+key = "key"
+label = "Key"
+hint = "Only for a server you started yourself with bench serve"
+optional = true
+secret = true
+
+[[field]]
+key = "command"
+label = "Hokusai there"
+hint = "hokusai (only if it is installed in another place)"
+optional = true

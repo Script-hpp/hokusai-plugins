@@ -1,0 +1,17 @@
+{
+  "plugins": [
+    {
+      "name": "remote-model",
+      "title": "Model on another PC",
+      "about": "Volta works here, the model runs on a stronger PC of yours",
+      "rights": "Your messages, and the files Volta reads, go to that PC. Nothing goes anywhere else.",
+      "version": "1.0.0",
+      "api": 1,
+      "tag": "remote-model-1.0.0",
+      "sha256": {
+        "plugin.toml": "519099285ba40b0ee996252afaa9957e0e26f5ce0cb2d828c40f6fbd5288e449",
+        "plugin.py": "a2edd19e008bca03072ac3623ef961bdab1091aa536f4e805c1be9ae10cef899"
+      }
+    }
+  ]
+}
